@@ -239,7 +239,7 @@ def hud_items(res: SimResult) -> list[tuple[str, str]]:
     ]
     if res.preset.kind in ("tunnel", "channel", "jet"):
         items += [("CD", f"{res.cd:.2f}"), ("CL", f"{res.cl:.2f}")]
-        if res.preset.preset_id == "karman-cylinder":
+        if res.preset.preset_id == "karman-cylinder" and res.strouhal is not None:
             items.append(("St", f"{res.strouhal:.3f}"))
     else:
         en = res.history[-1]["enstrophy"] if res.history else 0.0
@@ -319,6 +319,13 @@ def render_frame(
     return compose_panel(res, width, height, mode=mode), res
 
 
+@lru_cache(maxsize=len(PRESET_ORDER))
+def _sheet_snapshot(preset_id: str) -> SimResult:
+    """Reuse the deterministic default fields when composing multiple sizes."""
+    res, _ = simulate(preset_id)
+    return res
+
+
 def render_proof_sheet(width: int = 1920, height: int = 1200) -> Image.Image:
     sheet = Image.new("RGB", (width, height), BG)
     d = ImageDraw.Draw(sheet)
@@ -336,7 +343,7 @@ def render_proof_sheet(width: int = 1920, height: int = 1200) -> Image.Image:
     cw = (width - gap * 4) // 3
     ch = (height - top - gap * 3) // 2
     for idx, spec in enumerate(list_presets()):
-        res, _ = simulate(spec.preset_id)
+        res = _sheet_snapshot(spec.preset_id)
         panel = compose_panel(res, cw, ch)
         r, c = divmod(idx, 3)
         sheet.paste(panel, (gap + c * (cw + gap), top + gap + r * (ch + gap)))
@@ -353,15 +360,15 @@ def render_demo_gif(
     preset_id: str = "karman-cylinder",
 ) -> Path:
     n = int(fps * seconds)
-    res, frames = simulate(preset_id, record_frames=n * 3)
-    frames = frames[len(frames) // 3 :]  # skip the initial transient ramp
-    idx = np.linspace(0, len(frames) - 1, n).astype(int)
+    if fps < 1 or n < 1:
+        raise ValueError("Use a positive frame rate and duration")
     imgs = []
-    for i in idx:
-        panel = compose_panel(res, width, height, fields=frames[i], arrows=False)
-        imgs.append(
-            panel.quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-        )
+
+    def collect(frame: SimResult) -> None:
+        panel = compose_panel(frame, width, height, arrows=False)
+        imgs.append(panel.quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE))
+
+    simulate(preset_id, record_frames=n, frame_start=1 / 3, on_frame=collect)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     imgs[0].save(

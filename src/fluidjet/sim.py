@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -22,7 +23,7 @@ class SimResult:
     re: float
     cd: float
     cl: float
-    strouhal: float
+    strouhal: float | None
     max_speed: float
     peak_vorticity: float
     history: list[dict[str, float]]
@@ -38,7 +39,9 @@ class SimResult:
             "tau": round(float(self.solver.cfg.tau), 5),
             "drag_coefficient_cd": round(float(self.cd), 4),
             "lift_coefficient_cl": round(float(self.cl), 4),
-            "strouhal": round(float(self.strouhal), 4),
+            "strouhal": round(self.strouhal, 4) if self.strouhal is not None else None,
+            "mass_fluid": round(float(self.fields["rho"][~self.solid].sum()), 9),
+            "force_sample_interval": self.solver.record_every,
             "max_speed": round(float(self.max_speed), 5),
             "peak_vorticity": round(float(self.peak_vorticity), 5),
             "history": [{k: round(float(v), 6) for k, v in h.items()} for h in self.history],
@@ -53,25 +56,46 @@ def simulate(
     aoa_deg: float | None = None,
     scale: float = 1.0,
     record_frames: int = 0,
+    frame_start: float = 0.0,
+    on_frame: Callable[[SimResult], None] | None = None,
 ) -> tuple[SimResult, list[dict[str, np.ndarray]]]:
-    """Run a preset to completion; optionally capture evenly spaced frames."""
+    """Capture distinct, evenly spaced steps. A callback consumes each live result
+    immediately instead of keeping full fields for all frames. The solver is live.
+    """
+    if record_frames < 0 or not 0 <= frame_start <= 1:
+        raise ValueError("Use a nonnegative frame count and a start fraction in [0, 1]")
     spec, cfg = build_config(preset_id, re=re, steps=steps, aoa_deg=aoa_deg, scale=scale)
     solver = LBMSolver(cfg)
     frames: list[dict[str, np.ndarray]] = []
-    every = max(1, cfg.steps // record_frames) if record_frames else 0
+    first = max(1, int(np.ceil(cfg.steps * frame_start)))
+    count = min(record_frames, cfg.steps - first + 1)
+    targets = {cfg.steps} if count == 1 else set(
+        np.rint(np.linspace(first, cfg.steps, count)).astype(int)
+    )
 
     def cb(s: LBMSolver) -> None:
-        if every and (s.step_count % every == 0 or s.step_count == cfg.steps):
-            frames.append(s.fields())
+        if s.step_count in targets:
+            if on_frame is None:
+                frames.append(s.fields())
+            else:
+                on_frame(_snapshot(spec, s))
 
-    solver.run(callback=cb if every else None)
+    solver.run(callback=cb if targets else None)
+    return _snapshot(spec, solver), frames
+
+
+def _snapshot(spec: Preset, solver: LBMSolver) -> SimResult:
+    """Package fields and diagnostics from the same solver step."""
+    cfg = solver.cfg
     fields = solver.fields()
-    hist = solver.history
+    hist = solver.history.copy()
+    if not hist or hist[-1]["step"] != solver.step_count:
+        hist.append(solver.diagnostics())
     tail = hist[len(hist) // 2 :] or hist
     cd = float(np.mean([h["cd"] for h in tail])) if tail else 0.0
     cl = float(np.mean([h["cl"] for h in tail])) if tail else 0.0
     fluid = ~solver.solid
-    result = SimResult(
+    return SimResult(
         preset=spec,
         solver=solver,
         fields=fields,
@@ -85,4 +109,3 @@ def simulate(
         peak_vorticity=float(np.abs(fields["vorticity"][fluid]).max()),
         history=hist,
     )
-    return result, frames

@@ -60,14 +60,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.command == "list":
         for s in list_presets():
             print(f"{s.preset_id:<18} Re={s.re:<7.0f} {s.title} - {s.subtitle}")
         return 0
     if args.command == "simulate":
         res, _ = simulate(args.preset, re=args.re, steps=args.steps, aoa_deg=args.aoa)
-        text = json.dumps(res.telemetry(), indent=2)
+        text = json.dumps(res.telemetry(), indent=2, allow_nan=False)
         if args.json:
             Path(args.json).write_text(text + "\n", encoding="utf-8")
         print(text)
@@ -87,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
         img.save(out)
         if args.json:
             Path(args.json).write_text(
-                json.dumps(res.telemetry(), indent=2) + "\n", encoding="utf-8"
+                json.dumps(res.telemetry(), indent=2, allow_nan=False) + "\n", encoding="utf-8"
             )
         print(f"wrote {out}")
         return 0

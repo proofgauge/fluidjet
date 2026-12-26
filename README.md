@@ -55,6 +55,43 @@ res, _ = simulate("karman-cylinder")
 print(res.cd, res.strouhal)
 ```
 
+## Check the boundary conditions
+
+```python
+from fluidjet import simulate
+
+run, _ = simulate("lid-driven-cavity", scale=0.5, steps=300)
+print(run.solver.cfg.lid_speed, run.fields["ux"][-2, 5:-5].mean())
+print(run.telemetry()["mass_fluid"], run.strouhal)
+```
+
+The lid moves in the positive x direction at 0.1 lattice units per step. The mean
+fluid speed in x just beneath the lid should be about +0.079. The 62 × 62 fluid
+cells conserve their initial total mass of 3844 within roundoff. Exclude the
+solid nodes when checking the fluid budget. Inlet and outlet runs exchange
+mass with their surroundings.
+
+- Each fluid population traveling toward a wall returns on the opposite link
+  at the same fluid cell. The two moving-lid diagonal corrections cancel in
+  mass and add horizontal momentum. The body force excludes domain walls.
+- Drag and lift use the momentum transferred at obstacle links, normalized by
+  half the reference speed squared times the configured length at unit density.
+  The reported coefficients average the second half of the diagnostic history.
+- JSON `strouhal` is `null` without a resolved oscillation. A cavity has no
+  obstacle lift signal. For obstacle runs the code analyzes equally spaced
+  samples from the second half, after the 400-step startup ramp. A dominant FFT
+  peak needs at least three cycles and half the nonconstant spectral power
+  across three adjacent bins. This is a sampling check, not evidence of
+  convergence. Compare run lengths and grid resolutions for sensitivity.
+- `simulate(..., record_frames=12)` captures up to twelve distinct steps,
+  including the final step. A single requested frame is the final state.
+  To render without storing every field, pass `on_frame=callback`. The callback
+  receives fields and history for the same step. The solver itself keeps
+  advancing, so read mutable solver data inside the callback.
+
+This is a two-dimensional educational model. The benchmark uses lattice units
+and is unsuitable for certifying physical designs.
+
 ## License
 
 MIT
