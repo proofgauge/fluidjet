@@ -92,6 +92,16 @@ mass with their surroundings.
 This is a two-dimensional educational model. The benchmark uses lattice units
 and is unsuitable for certifying physical designs.
 
+## Compare Studio and CLI runs
+
+Select Kelvin-Helmholtz in Studio and check that the exported Reynolds number
+is 10000. The equivalent command is
+`fluidjet simulate --preset kelvin-helmholtz --re 10000 --steps 5000`.
+The local Studio accepts Reynolds numbers from 10 to 10000, whole step counts
+from 100 to 20000 and angles from −25° to 30°. Out-of-range API requests
+return HTTP 400. The preview and its telemetry share one solve, and changing
+the displayed field reuses that solve. The last eight results stay in memory.
+
 ## License
 
 MIT

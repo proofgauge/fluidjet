@@ -139,8 +139,10 @@ class LBMSolver:
         cfg = self.cfg
         f = self.f
         rho, ux, uy = macroscopic(f)
-        feq = equilibrium(rho, ux, uy)
-        fneq = f - feq
+        # Only one scratch distribution is needed until streaming. Reuse it
+        # for equilibrium, the non-equilibrium part and post-collision values.
+        fneq = equilibrium(rho, ux, uy)
+        np.subtract(f, fneq, out=fneq)
         # Smagorinsky sub-grid model: locally raise the relaxation time where the
         # strain is large, which keeps coarse / low-viscosity grids stable.
         diagonal = fneq[5] + fneq[6] + fneq[7] + fneq[8]
@@ -153,7 +155,8 @@ class LBMSolver:
         tau_eff = 0.5 * (
             tau0 + np.sqrt(tau0 * tau0 + 18.0 * np.sqrt(2.0) * SMAGORINSKY_CS**2 * q / rho_safe)
         )
-        fpost = f - fneq / tau_eff
+        np.divide(fneq, tau_eff, out=fneq)
+        fpost = np.subtract(f, fneq, out=fneq)
         streamed = np.empty_like(fpost)
         streamed[0] = fpost[0]
         for i in range(1, 9):
