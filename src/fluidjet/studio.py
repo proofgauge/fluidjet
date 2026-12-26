@@ -101,6 +101,34 @@ def build_studio_html() -> str:
  .preview img { width:100%; border-radius:8px; border:1px solid var(--border); display:block; background:#000; }
  #status { font-size:11px; color:var(--muted); margin-top:10px; }
  pre { font-size:11px; color:var(--muted); white-space:pre-wrap; max-height:220px; overflow:auto; }
+
+@media (max-width: 920px) {
+  header { flex-wrap: wrap; gap: 8px; padding: 14px; }
+  main { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 12px; }
+  main > *, label, input, select { min-width: 0; }
+  .row { flex-wrap: wrap; }
+  pre { overflow-wrap: anywhere; }
+}
+
+:root { color-scheme: dark; }
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 0;
+  max-width: 100%;
+  padding-right: 30px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 51%),
+                    linear-gradient(135deg, currentColor 50%, transparent 51%);
+  background-position: right 15px center, right 10px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+@media (forced-colors: active) {
+  select { appearance: auto; background-image: none; padding-right: 0; }
+}
 </style></head><body>
 <header><h1>FLUIDJET STUDIO</h1><span>D2Q9 Lattice-Boltzmann &middot; Vorticity &middot; Vortex Shedding &middot; CD / CL</span></header>
 <main>
@@ -109,13 +137,13 @@ def build_studio_html() -> str:
   <select id="preset">"""
         + options
         + """</select>
-  <label>Reynolds Number (Re) <strong id="v_re"></strong></label>
+  <label for="re">Reynolds Number (Re) <strong id="v_re"></strong></label>
   <input id="re" type="range" min="10" max="10000" step="10"/>
-  <label>Steps <strong id="v_steps"></strong></label>
+  <label for="steps">Steps <strong id="v_steps"></strong></label>
   <input id="steps" type="range" min="200" max="12000" step="100"/>
   <label for="mode">Field Mode</label>
   <select id="mode"><option value="vorticity">Vorticity</option><option value="speed">Speed</option><option value="pressure">Pressure</option></select>
-  <label>Angle of Attack (deg) <strong id="v_aoa"></strong></label>
+  <label for="aoa">Angle of Attack (deg) <strong id="v_aoa"></strong></label>
   <input id="aoa" type="range" min="-10" max="30" step="1"/>
   <div class="row"><button id="run">Simulate</button></div>
   <div class="row"><a class="btn" id="png">Export PNG</a><a class="btn" id="json">Export JSON</a></div>
