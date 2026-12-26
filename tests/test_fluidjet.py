@@ -126,14 +126,15 @@ def test_proof_sheet(tmp_path):
     sheet = render_proof_sheet(960, 600)
     p = tmp_path / "sheet.png"
     sheet.save(p)
-    assert Image.open(p).size == (960, 600)
+    with Image.open(p) as image:
+        assert image.size == (960, 600)
 
 
 def test_demo_gif(tmp_path):
     out = render_demo_gif(tmp_path / "demo.gif", width=240, height=135, fps=5, seconds=1.0)
-    im = Image.open(out)
-    assert im.size == (240, 135)
-    assert getattr(im, "n_frames", 1) >= 3
+    with Image.open(out) as im:
+        assert im.size == (240, 135)
+        assert getattr(im, "n_frames", 1) >= 3
 
 
 def test_cli_list(capsys):
@@ -175,7 +176,8 @@ def test_cli_render(tmp_path):
         )
         == 0
     )
-    assert Image.open(out).size == (320, 180)
+    with Image.open(out) as image:
+        assert image.size == (320, 180)
 
 
 def test_cli_sheet_and_demo(tmp_path):
@@ -226,8 +228,9 @@ def test_studio_http_endpoints():
         assert json.loads(body)["preset"] == "kelvin-helmholtz"
         png = urllib.request.urlopen(base + "/api/render?preset=kelvin-helmholtz&steps=200").read()
         assert png[:8] == b"\x89PNG\r\n\x1a\n"
-        with pytest.raises(urllib.error.HTTPError):
+        with pytest.raises(urllib.error.HTTPError) as failure:
             urllib.request.urlopen(base + "/missing")
+        failure.value.close()
     finally:
         server.shutdown()
         server.server_close()

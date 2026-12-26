@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from fluidjet._delivery import staged
 from fluidjet.presets import PRESET_ORDER, list_presets
 from fluidjet.sim import SimResult, simulate
 
@@ -239,7 +240,7 @@ def hud_items(res: SimResult) -> list[tuple[str, str]]:
     ]
     if res.preset.kind in ("tunnel", "channel", "jet"):
         items += [("CD", f"{res.cd:.2f}"), ("CL", f"{res.cl:.2f}")]
-        if res.preset.preset_id == "karman-cylinder":
+        if res.preset.preset_id == "karman-cylinder" and res.strouhal is not None:
             items.append(("St", f"{res.strouhal:.3f}"))
     else:
         en = res.history[-1]["enstrophy"] if res.history else 0.0
@@ -319,6 +320,13 @@ def render_frame(
     return compose_panel(res, width, height, mode=mode), res
 
 
+@lru_cache(maxsize=len(PRESET_ORDER))
+def _sheet_snapshot(preset_id: str) -> SimResult:
+    """Reuse the deterministic default fields when composing multiple sizes."""
+    res, _ = simulate(preset_id)
+    return res
+
+
 def render_proof_sheet(width: int = 1920, height: int = 1200) -> Image.Image:
     sheet = Image.new("RGB", (width, height), BG)
     d = ImageDraw.Draw(sheet)
@@ -336,11 +344,20 @@ def render_proof_sheet(width: int = 1920, height: int = 1200) -> Image.Image:
     cw = (width - gap * 4) // 3
     ch = (height - top - gap * 3) // 2
     for idx, spec in enumerate(list_presets()):
-        res, _ = simulate(spec.preset_id)
+        res = _sheet_snapshot(spec.preset_id)
         panel = compose_panel(res, cw, ch)
         r, c = divmod(idx, 3)
         sheet.paste(panel, (gap + c * (cw + gap), top + gap + r * (ch + gap)))
     return sheet
+
+
+def _gif_delays(count: int, seconds: float) -> list[int]:
+    """Round cumulative times on the GIF clock so rounding error cannot accumulate."""
+    ticks = max(1, round(100 * seconds))
+    if count < 1 or ticks < count or ticks > 65535 * count:
+        raise ValueError("GIF duration must fit the available frames in centiseconds")
+    stops = [(i * ticks + count // 2) // count for i in range(count + 1)]
+    return [(b - a) * 10 for a, b in zip(stops[:-1], stops[1:], strict=True)]
 
 
 def render_demo_gif(
@@ -352,26 +369,27 @@ def render_demo_gif(
     seconds: float = 6.0,
     preset_id: str = "karman-cylinder",
 ) -> Path:
-    n = int(fps * seconds)
-    res, frames = simulate(preset_id, record_frames=n * 3)
-    frames = frames[len(frames) // 3 :]  # skip the initial transient ramp
-    idx = np.linspace(0, len(frames) - 1, n).astype(int)
+    if not 1 <= fps <= 100 or not np.isfinite(seconds) or seconds <= 0:
+        raise ValueError("GIF needs 1 to 100 fps and positive, finite seconds")
+    n = max(1, round(fps * seconds))
     imgs = []
-    for i in idx:
-        panel = compose_panel(res, width, height, fields=frames[i], arrows=False)
-        imgs.append(
-            panel.quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-        )
+
+    def collect(frame: SimResult) -> None:
+        panel = compose_panel(frame, width, height, arrows=False)
+        imgs.append(panel.quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE))
+
+    simulate(preset_id, record_frames=n, frame_start=1 / 3, on_frame=collect)
     out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    imgs[0].save(
-        out,
-        save_all=True,
-        append_images=imgs[1:],
-        duration=int(1000 / fps),
-        loop=0,
-        optimize=True,
-    )
+    delays = _gif_delays(len(imgs), seconds)
+    with staged(out) as files:
+        imgs[0].save(
+            files[out],
+            save_all=True,
+            append_images=imgs[1:],
+            duration=delays,
+            loop=0,
+            optimize=True,
+        )
     return out
 
 

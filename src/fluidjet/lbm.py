@@ -33,8 +33,8 @@ class LBMConfig:
 
     @property
     def tau(self) -> float:
-        speed = self.lid_speed if self.kind == "cavity" else self.u_in
-        nu = speed * self.char_length / max(self.re, 1e-6)
+        speed = abs(self.lid_speed) if self.kind == "cavity" else self.u_in
+        nu = speed * self.char_length / self.re
         return 0.5 + 3.0 * nu
 
     @property
@@ -57,8 +57,8 @@ def equilibrium(rho: np.ndarray, ux: np.ndarray, uy: np.ndarray) -> np.ndarray:
 
 def macroscopic(f: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     rho = f.sum(axis=0)
-    ux = (CX[:, None, None] * f).sum(axis=0) / rho
-    uy = (CY[:, None, None] * f).sum(axis=0) / rho
+    ux = (f[1] - f[3] + f[5] - f[6] - f[7] + f[8]) / rho
+    uy = (f[2] - f[4] + f[5] + f[6] - f[7] - f[8]) / rho
     return rho, ux, uy
 
 
@@ -66,15 +66,21 @@ class LBMSolver:
     """Single-relaxation-time (BGK) D2Q9 Lattice-Boltzmann solver."""
 
     def __init__(self, cfg: LBMConfig) -> None:
+        if not 0 < cfg.re < np.inf or not 0 < cfg.char_length < np.inf:
+            raise ValueError("Use a positive finite Reynolds number and reference length")
+        if not 0 < cfg.u_in < 1 or not 0 < abs(cfg.lid_speed) < 1:
+            raise ValueError("Use a nonzero lattice speed below one")
+        if cfg.steps < 1:
+            raise ValueError("Use at least one time step")
         self.cfg = cfg
         ny, nx = cfg.ny, cfg.nx
-        self.solid = np.zeros((ny, nx), dtype=bool) if cfg.obstacle is None else cfg.obstacle.copy()
+        self.solid = np.zeros((ny, nx), dtype=bool) if cfg.obstacle is None else np.asarray(cfg.obstacle, dtype=bool).copy()
         if cfg.kind == "cavity":
             self.solid[:, 0] = self.solid[:, -1] = True
             self.solid[0, :] = True
         if cfg.kind == "jet":
             ys = np.arange(ny)
-            self.nozzle = np.abs(ys - ny / 2.0) <= ny * 0.09
+            self.nozzle = np.abs(ys - ny / 2.0) <= cfg.extra.get("nozzle_half", ny * 0.09)
             self.solid[~self.nozzle, 0] = True
         if cfg.kind == "channel":
             self.solid[0, :] = self.solid[-1, :] = True
@@ -82,7 +88,20 @@ class LBMSolver:
         if cfg.kind == "cavity":
             self.lid[-1, 1:-1] = True
             self.solid[-1, :] = True
-        self.bounce = self.solid & ~self.lid
+        self._force = (0.0, 0.0)
+        self._links = []
+        obstacle = self.solid & ~self._domain_walls()
+        for i in range(1, 9):
+            offset = (-int(CY[i]), -int(CX[i]))
+            incoming = np.roll(self.solid, offset, axis=(0, 1)) & ~self.solid
+            if cfg.kind in ("tunnel", "channel", "jet") and CX[i]:
+                incoming[:, -1 if CX[i] > 0 else 0] = False
+            if cfg.kind == "jet" and CY[i]:
+                incoming[-1 if CY[i] > 0 else 0, :] = False
+            y, x = np.nonzero(incoming)
+            if y.size:
+                body = np.roll(obstacle, offset, axis=(0, 1))[y, x]
+                self._links.append((i, y, x, body))
         self.step_count = 0
         rho = np.ones((ny, nx))
         ux = np.zeros((ny, nx))
@@ -103,7 +122,7 @@ class LBMSolver:
                     + np.exp(-((y - 0.75) ** 2) / (2 * width**2))
                 )
             )
-        elif cfg.kind == "jet":
+        elif cfg.kind in ("jet", "cavity"):
             ux[:] = 0.0
         else:
             ux[:] = 0.0
@@ -111,8 +130,6 @@ class LBMSolver:
             uy += 1e-3 * cfg.u_in * rng.standard_normal((ny, nx))
         ux[self.solid] = 0.0
         uy[self.solid] = 0.0
-        if cfg.kind == "cavity":
-            ux[-1, :] = cfg.lid_speed
         self.f = equilibrium(rho, ux, uy)
         self.history: list[dict[str, float]] = []
         self.record_every = max(1, cfg.steps // 240)
@@ -122,32 +139,47 @@ class LBMSolver:
         cfg = self.cfg
         f = self.f
         rho, ux, uy = macroscopic(f)
-        feq = equilibrium(rho, ux, uy)
-        fneq = f - feq
+        # Only one scratch distribution is needed until streaming. Reuse it
+        # for equilibrium, the non-equilibrium part and post-collision values.
+        fneq = equilibrium(rho, ux, uy)
+        np.subtract(f, fneq, out=fneq)
         # Smagorinsky sub-grid model: locally raise the relaxation time where the
         # strain is large, which keeps coarse / low-viscosity grids stable.
-        pixx = (CX * CX)[:, None, None] * fneq
-        piyy = (CY * CY)[:, None, None] * fneq
-        pixy = (CX * CY)[:, None, None] * fneq
-        q = np.sqrt(pixx.sum(axis=0) ** 2 + piyy.sum(axis=0) ** 2 + 2.0 * pixy.sum(axis=0) ** 2)
+        diagonal = fneq[5] + fneq[6] + fneq[7] + fneq[8]
+        pixx = fneq[1] + fneq[3] + diagonal
+        piyy = fneq[2] + fneq[4] + diagonal
+        pixy = fneq[5] - fneq[6] + fneq[7] - fneq[8]
+        q = np.sqrt(pixx**2 + piyy**2 + 2.0 * pixy**2)
         rho_safe = np.where(np.abs(rho) > 1e-6, np.abs(rho), 1e-6)
         tau0 = cfg.tau
         tau_eff = 0.5 * (
             tau0 + np.sqrt(tau0 * tau0 + 18.0 * np.sqrt(2.0) * SMAGORINSKY_CS**2 * q / rho_safe)
         )
-        fpost = f - fneq / tau_eff
-        if self.bounce.any():
-            # half-way bounce-back: post-collision populations at solid nodes reversed
-            fpost[:, self.bounce] = f[OPP][:, self.bounce]
-        if self.lid.any():
-            # moving-wall bounce-back for the lid (velocity +lid_speed in x)
-            bounced = f[OPP][:, self.lid].copy()
-            for i in range(9):
-                bounced[i] -= 6.0 * W[i] * CX[i] * cfg.lid_speed
-            fpost[:, self.lid] = bounced
+        np.divide(fneq, tau_eff, out=fneq)
+        fpost = np.subtract(f, fneq, out=fneq)
         streamed = np.empty_like(fpost)
-        for i in range(9):
-            streamed[i] = np.roll(np.roll(fpost[i], CX[i], axis=1), CY[i], axis=0)
+        streamed[0] = fpost[0]
+        for i in range(1, 9):
+            streamed[i] = np.roll(fpost[i], (CY[i], CX[i]), axis=(0, 1))
+        # Reflect each outgoing fluid population at its link midpoint.
+        # Keep solid storage inert and measure only the obstacle impulse.
+        if self._links:
+            streamed[:, self.solid] = f[:, self.solid]
+        fx = fy = 0.0
+        for i, y, x, body in self._links:
+            outgoing = fpost[i, y, x]
+            streamed[OPP[i], y, x] = outgoing
+            if body.any():
+                impulse = 2.0 * outgoing[body].sum()
+                fx += CX[i] * impulse
+                fy += CY[i] * impulse
+        self._force = float(fx), float(fy)
+        if cfg.kind == "cavity":
+            # For a +x lid, the reflected SE population gains exactly what
+            # SW loses at the same fluid node, including both end cells.
+            correction = rho[-2, 1:-1] * cfg.lid_speed / 6.0
+            streamed[8, -2, 1:-1] += correction
+            streamed[7, -2, 1:-1] -= correction
         self.f = streamed
         self._apply_boundaries()
         self.step_count += 1
@@ -182,8 +214,8 @@ class LBMSolver:
             f[:, jet, 0] = feq[:, jet]
             f[[3, 6, 7], :, -1] = f[[3, 6, 7], :, -2]
             # open top/bottom: zero-gradient outflow
-            f[[4, 7, 8], 0, :] = f[[4, 7, 8], 1, :]
-            f[[2, 5, 6], -1, :] = f[[2, 5, 6], -2, :]
+            f[[2, 5, 6], 0, :] = f[[2, 5, 6], 1, :]
+            f[[4, 7, 8], -1, :] = f[[4, 7, 8], -2, :]
 
     # ----------------------------------------------------------- diagnostics
     def fields(self) -> dict[str, np.ndarray]:
@@ -206,21 +238,7 @@ class LBMSolver:
 
     def forces(self) -> tuple[float, float]:
         """Momentum-exchange force on the obstacle (lattice units)."""
-        solid = self.bounce & ~self._domain_walls()
-        if not solid.any():
-            return 0.0, 0.0
-        f = self.f
-        fx = fy = 0.0
-        for i in range(1, 9):
-            # fluid neighbour in direction -c_i receives c_i population that bounced
-            nbr = np.roll(np.roll(solid, -CY[i], axis=0), -CX[i], axis=1)
-            link = nbr & ~self.solid
-            if not link.any():
-                continue
-            amount = 2.0 * f[i][link].sum()
-            fx += CX[i] * amount
-            fy += CY[i] * amount
-        return float(fx), float(fy)
+        return self._force
 
     def _domain_walls(self) -> np.ndarray:
         walls = np.zeros_like(self.solid)
@@ -262,19 +280,25 @@ class LBMSolver:
                 callback(self)
         return self
 
-    def strouhal(self) -> float:
-        """Strouhal number from the dominant lift-oscillation frequency."""
-        if len(self.history) < 16:
-            return 0.0
-        steps = np.array([h["step"] for h in self.history])
-        cl = np.array([h["cl"] for h in self.history])
-        start = len(cl) // 2
-        cl = cl[start:] - cl[start:].mean()
-        dt = float(np.mean(np.diff(steps))) if len(steps) > 1 else 1.0
-        spec = np.abs(np.fft.rfft(cl * np.hanning(len(cl))))
-        freqs = np.fft.rfftfreq(len(cl), d=dt)
-        if len(spec) < 2:
-            return 0.0
-        k = 1 + int(np.argmax(spec[1:]))
-        speed = self.cfg.lid_speed if self.cfg.kind == "cavity" else self.cfg.u_in
-        return float(freqs[k] * self.cfg.char_length / speed)
+    def strouhal(self) -> float | None:
+        """Resolved dominant lift oscillation after the inlet ramp, in lattice time."""
+        if self.cfg.obstacle is None or not self.cfg.obstacle.any():
+            return None
+        start = max(400, self.step_count // 2)
+        samples = [
+            h["cl"] for h in self.history
+            if h["step"] > start and h["step"] % self.record_every == 0
+        ]
+        if len(samples) < 16:
+            return None
+        cl = np.asarray(samples)
+        if not np.isfinite(cl).all() or cl.std() < 1e-5:
+            return None
+        spectrum = np.abs(np.fft.rfft((cl - cl.mean()) * np.hanning(len(cl)))) ** 2
+        k = 1 + int(np.argmax(spectrum[1:]))
+        if k < 3 or k == len(spectrum) - 1:
+            return None
+        if spectrum[k - 1:k + 2].sum() < spectrum[1:].sum() / 2:
+            return None
+        frequency = k / (len(samples) * self.record_every)
+        return float(frequency * self.cfg.char_length / self.cfg.u_in)

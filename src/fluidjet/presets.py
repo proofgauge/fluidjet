@@ -224,6 +224,10 @@ def build_config(
     scale: float = 1.0,
 ) -> tuple[Preset, LBMConfig]:
     spec = get_preset(preset_id)
+    if not 0 < scale < np.inf:
+        raise ValueError("Scale must be positive and finite")
+    if aoa_deg is not None and not np.isfinite(aoa_deg):
+        raise ValueError("Angle must be finite")
     if aoa_deg is not None and spec.shape == "airfoil":
         spec = replace(spec, aoa_deg=aoa_deg)
     nx, ny = max(32, int(spec.nx * scale)), max(32, int(spec.ny * scale))

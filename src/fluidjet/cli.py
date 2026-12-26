@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
+from fluidjet._delivery import staged
 from fluidjet.presets import PRESET_ORDER, list_presets
 from fluidjet.renderer import render_demo_gif, render_frame, render_proof_sheet
 from fluidjet.sim import FIELD_MODES, simulate
@@ -60,41 +61,51 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.command == "list":
         for s in list_presets():
             print(f"{s.preset_id:<18} Re={s.re:<7.0f} {s.title} - {s.subtitle}")
         return 0
     if args.command == "simulate":
         res, _ = simulate(args.preset, re=args.re, steps=args.steps, aoa_deg=args.aoa)
-        text = json.dumps(res.telemetry(), indent=2)
+        text = json.dumps(res.telemetry(), indent=2, allow_nan=False)
         if args.json:
-            Path(args.json).write_text(text + "\n", encoding="utf-8")
+            path = Path(args.json)
+            with staged(path) as files:
+                files[path].write_text(text + "\n", encoding="utf-8")
         print(text)
         return 0
     if args.command == "render":
-        img, res = render_frame(
-            args.preset,
-            width=args.width,
-            height=args.height,
-            re=args.re,
-            steps=args.steps,
-            aoa_deg=args.aoa,
-            mode=args.mode,
-        )
         out = Path(args.out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        img.save(out)
-        if args.json:
-            Path(args.json).write_text(
-                json.dumps(res.telemetry(), indent=2) + "\n", encoding="utf-8"
+        report = Path(args.json) if args.json else None
+        with staged(out, report) as files:
+            img, res = render_frame(
+                args.preset,
+                width=args.width,
+                height=args.height,
+                re=args.re,
+                steps=args.steps,
+                aoa_deg=args.aoa,
+                mode=args.mode,
             )
+            img.save(files[out])
+            if report is not None:
+                payload = json.dumps(res.telemetry(), indent=2, allow_nan=False)
+                files[report].write_text(payload + "\n", encoding="utf-8")
         print(f"wrote {out}")
         return 0
     if args.command == "sheet":
         out = Path(args.out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        render_proof_sheet(args.width, args.height).save(out)
+        with staged(out) as files:
+            render_proof_sheet(args.width, args.height).save(files[out])
         print(f"wrote {out}")
         return 0
     if args.command == "demo":
